@@ -3,7 +3,15 @@ local userInput = game:GetService("UserInputService")
 local runService = game:GetService("RunService")
 local textService = game:GetService("TextService")
 local lighting = game:GetService("Lighting")
-local coreGui = game:GetService("CoreGui")
+local coreGui
+do
+    local ok, service = pcall(function()
+        return game:GetService("CoreGui")
+    end)
+    if ok then
+        coreGui = service
+    end
+end
 
 local library = { Version = "2.0.0" }
 library.flags = {}
@@ -52,7 +60,14 @@ local function create(class, props, parent)
         instance[key] = value
     end
     if parent then
-        instance.Parent = parent
+        local ok = pcall(function()
+            instance.Parent = parent
+        end)
+        if not ok then
+            pcall(function()
+                instance.Parent = game:GetService("Players").LocalPlayer:WaitForChild("PlayerGui")
+            end)
+        end
     end
     return instance
 end
@@ -296,14 +311,33 @@ function library:getIcon(name)
     return nil
 end
 
+local function requestFunction()
+    if syn and syn.request then
+        return syn.request
+    end
+    if http and http.request then
+        return http.request
+    end
+    if http_request then
+        return http_request
+    end
+    if request then
+        return request
+    end
+    return nil
+end
+
 local function httpRequest(url)
-    local request = (syn and syn.request) or (http and http.request) or http_request or request
-    if not request then
+    local handler = requestFunction()
+    if not handler then
         return nil
     end
-    local ok, response = pcall(function()
-        return request({ Url = url, Method = "GET" })
-    end)
+    local ok, response = pcall(handler, { Url = url, Method = "GET" })
+    if not ok then
+        ok, response = pcall(function()
+            return handler(url, { Method = "GET" })
+        end)
+    end
     if ok and type(response) == "table" then
         return response
     end
@@ -406,9 +440,6 @@ function library:loadAssets(base)
             break
         end
     end
-    if not writefile then
-        loaded = #names
-    end
     registerIcon("__fallback", library.icons.circle or library.icons["circle-dot"])
     task.spawn(function()
         local written = 0
@@ -436,6 +467,25 @@ function library:loadAssets(base)
     return loaded
 end
 
+local blurStrengths
+do
+    local ok, enum = pcall(function()
+        return Enum.UIBlurStrength
+    end)
+    if ok and enum then
+        local okLight, light = pcall(function()
+            return enum.Light
+        end)
+        local okHeavy, heavy = pcall(function()
+            return enum.Heavy
+        end)
+        if okLight and okHeavy and light and heavy then
+            blurStrengths = { light = light, medium = enum.Medium, heavy = heavy }
+        end
+    end
+end
+library.blurStrengths = blurStrengths
+
 local blurManager = { items = {}, fallbackEffect = nil, mode = "none" }
 library.blurManager = blurManager
 
@@ -444,19 +494,27 @@ function blurManager:attach(host, strength, isActive)
         return nil
     end
     local record = { host = host, blur = nil, check = isActive }
-    local ok, blur = pcall(function()
-        return Instance.new("UIBlur")
-    end)
-    if ok and blur then
-        blur.Name = "UmbrellaBlur"
-        blur.Strength = strength or Enum.UIBlurStrength.Medium
-        blur.Color = Color3.fromRGB(0, 0, 0)
-        blur.Transparency = 0.25
-        blur.Enabled = false
-        blur.Parent = host
-        record.blur = blur
-        blurManager.mode = "uiblur"
-    else
+    if blurStrengths then
+        local ok, blur = pcall(function()
+            return Instance.new("UIBlur")
+        end)
+        if ok and blur then
+            blur.Name = "UmbrellaBlur"
+            blur.Color = Color3.fromRGB(0, 0, 0)
+            blur.Transparency = 0.25
+            blur.Enabled = false
+            local strengthName = type(strength) == "string" and strength or "medium"
+            pcall(function()
+                blur.Strength = blurStrengths[strengthName] or blurStrengths.medium
+            end)
+            pcall(function()
+                blur.Parent = host
+            end)
+            record.blur = blur
+            blurManager.mode = "uiblur"
+        end
+    end
+    if not record.blur then
         blurManager.mode = "blureffect"
     end
     blurManager.items[#blurManager.items + 1] = record
@@ -526,17 +584,21 @@ function blurManager:update()
                     active = record.host.Parent ~= nil and record.host.Visible
                 end
             end
-            blur.Enabled = active
+            pcall(function()
+                blur.Enabled = active
+                if active and blurStrengths then
+                    if factor < 0.34 then
+                        blur.Strength = blurStrengths.light
+                    elseif factor < 0.67 then
+                        blur.Strength = blurStrengths.medium
+                    else
+                        blur.Strength = blurStrengths.heavy
+                    end
+                    blur.Transparency = math.clamp(0.55 - factor * 0.6, 0.05, 0.9)
+                end
+            end)
             if active then
                 anyActive = true
-                if factor < 0.34 then
-                    blur.Strength = Enum.UIBlurStrength.Light
-                elseif factor < 0.67 then
-                    blur.Strength = Enum.UIBlurStrength.Medium
-                else
-                    blur.Strength = Enum.UIBlurStrength.Heavy
-                end
-                blur.Transparency = math.clamp(0.55 - factor * 0.6, 0.05, 0.9)
             end
         end
     end
@@ -545,14 +607,34 @@ function blurManager:update()
     end
 end
 
+local guiParent
 local function safeGuiParent()
-    local ok, gui = pcall(function()
-        return coreGui
-    end)
-    if ok and gui then
-        return gui
+    if guiParent then
+        return guiParent
     end
-    return game:GetService("Players").LocalPlayer:WaitForChild("PlayerGui")
+    local okHidden, hidden = pcall(function()
+        if gethui then
+            return gethui()
+        end
+    end)
+    if okHidden and hidden then
+        guiParent = hidden
+        return guiParent
+    end
+    if coreGui then
+        local ok = pcall(function()
+            local probe = Instance.new("Folder")
+            probe.Parent = coreGui
+            probe:Destroy()
+        end)
+        if ok then
+            guiParent = coreGui
+            return guiParent
+        end
+    end
+    local players = game:GetService("Players")
+    guiParent = players.LocalPlayer:WaitForChild("PlayerGui")
+    return guiParent
 end
 
 local guiCounter = 0
@@ -874,7 +956,7 @@ function library:window(options)
     onRefresh(updateShadow)
     updateShadow()
 
-    self.blurRecord = blurManager:attach(main, Enum.UIBlurStrength.Medium, function()
+    self.blurRecord = blurManager:attach(main, "medium", function()
         return self.visible == true
     end)
 
@@ -1175,6 +1257,9 @@ function library:window(options)
     self.pages = pages
 
     library.windows[#library.windows + 1] = self
+    if library.installKeys then
+        library:installKeys()
+    end
     return self
 end
 
@@ -3570,6 +3655,9 @@ function library:settingsWindow()
     gui.Enabled = false
     local instance = { gui = gui }
     library.settingsWindowInstance = instance
+    if library.installKeys then
+        library:installKeys()
+    end
 
     local root = create("Frame", {
         Name = "Root",
@@ -3595,7 +3683,7 @@ function library:settingsWindow()
         Thickness = 1,
         ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
     }, panel)
-    blurManager:attach(panel, Enum.UIBlurStrength.Heavy, function()
+    blurManager:attach(panel, "heavy", function()
         return gui.Enabled == true
     end)
 
