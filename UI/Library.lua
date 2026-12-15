@@ -25,9 +25,7 @@ library.settings = {
     customAccent = Color3.fromRGB(207, 54, 54),
     toggleKey = Enum.KeyCode.Insert,
     watermark = false,
-    closeButton = true,
     shadows = true,
-    logWindow = false,
 }
 
 local themes = {
@@ -261,10 +259,6 @@ local function makeButton(parent, props)
     props.AutoButtonColor = false
     props.Text = ""
     return create("TextButton", props, parent)
-end
-
-local function lerpColor(first, second, alpha)
-    return first:Lerp(second, math.clamp(alpha, 0, 1))
 end
 
 local function log(level, message)
@@ -885,6 +879,9 @@ end
 
 local function makeDraggable(handle, target, getScale)
     local dragging, startInput, startPosition = false, nil, nil
+    pcall(function()
+        handle.Active = true
+    end)
     handle.InputBegan:Connect(function(input)
         if input.UserInputType ~= Enum.UserInputType.MouseButton1 and input.UserInputType ~= Enum.UserInputType.Touch then
             return
@@ -918,14 +915,6 @@ local function makeDraggable(handle, target, getScale)
     end)
 end
 
-local function attachScroll(scrollFrame, content, contentHeight)
-    scrollFrame.CanvasSize = UDim2.new(0, 0, 0, contentHeight)
-    scrollFrame.CanvasPosition = Vector2.new(0, 0)
-    if content.Parent ~= scrollFrame then
-        content.Parent = scrollFrame
-    end
-end
-
 local window = {}
 window.__index = window
 library.windowClass = window
@@ -957,14 +946,6 @@ local function makeIcon(parent, name, size, color)
     end)
     refreshIconLabel(label)
     return label
-end
-
-local function setIconVisible(label, visible)
-    if not label then
-        return
-    end
-    label:SetAttribute("iconVisible", visible == true)
-    refreshIconLabel(label)
 end
 
 function library:window(options)
@@ -1243,6 +1224,16 @@ function library:window(options)
     end)
     self.crumbPage = crumbPage
 
+    local function dragScale()
+        local value = scaleObject.Scale
+        if type(value) == "number" and value > 0 then
+            return value
+        end
+        return 1
+    end
+    makeDraggable(crumbs, root, dragScale)
+    makeDraggable(sideTitle, root, dragScale)
+
     local headerBook = makeIcon(content, "book-open", 15, palette.headerIcon)
     headerBook.Name = "HeaderBook"
     headerBook.AnchorPoint = Vector2.new(0.5, 0.5)
@@ -1421,15 +1412,6 @@ library.layoutTab = layoutTab
 
 function window:setTitle(title)
     self.title = title
-end
-
-function window:syncRail()
-    for _, record in ipairs(self.railButtons or {}) do
-        record.active = false
-        record.bg.BackgroundTransparency = 1
-        record.icon.ImageColor3 = palette.icon
-        record.bar.Size = UDim2.new(0, 2, 0, 0)
-    end
 end
 
 function window:show()
@@ -1678,7 +1660,6 @@ function window:tab(options)
     end)
     return tab
 end
-
 
 function window:selectTab(tab)
     for _, item in ipairs(self.tabs) do
@@ -2477,7 +2458,6 @@ function section:slider(options)
     return self
 end
 
-
 local mouseButtonNames = {
     [Enum.UserInputType.MouseButton1] = "Mouse1",
     [Enum.UserInputType.MouseButton2] = "Mouse2",
@@ -2939,7 +2919,6 @@ end
 function section:input(options)
     return section.textbox(self, options)
 end
-
 
 local function hexColor(color)
     return string.format("#%02X%02X%02X", roundNumber(color.R * 255), roundNumber(color.G * 255), roundNumber(color.B * 255))
@@ -3679,35 +3658,6 @@ function library:setWatermark(text)
     library:log("Watermark: " .. tostring(text))
 end
 
-local mouseButtonNames = {
-    [Enum.UserInputType.MouseButton1] = "Mouse1",
-    [Enum.UserInputType.MouseButton2] = "Mouse2",
-    [Enum.UserInputType.MouseButton3] = "Mouse3",
-}
-
-local function keyName(keyCode)
-    if keyCode == nil then
-        return "None"
-    end
-    return (tostring(keyCode):gsub("Enum.KeyCode.", ""))
-end
-
-function library:beginListening(keybind)
-    if library.listening then
-        library.listening:setListening(false)
-    end
-    library.listening = keybind
-    keybind:setListening(true)
-end
-
-function library:endListening()
-    local keybind = library.listening
-    if keybind then
-        library.listening = nil
-        keybind:setListening(false)
-    end
-end
-
 local keyListenerInstalled = false
 local function installKeyListener()
     if keyListenerInstalled then
@@ -3824,7 +3774,6 @@ function library:installKeys()
     library:log("Global keys installed")
 end
 
-local pageHeader
 local function buildPage(win, name)
     local page = create("Frame", {
         Name = "Page_" .. name,
