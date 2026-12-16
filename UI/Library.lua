@@ -261,6 +261,7 @@ local function makeButton(parent, props)
     return create("TextButton", props, parent)
 end
 
+
 local function log(level, message)
     local line = string.format("[%s] %-5s %s", os.date("%H:%M:%S"), level, tostring(message))
     library.logs[#library.logs + 1] = line
@@ -326,10 +327,22 @@ local function assetId(path)
     local ok, id = pcall(function()
         return getcustomasset(path)
     end)
-    if ok and id then
+    if ok and type(id) == "string" and #id > 0 then
         return id
     end
+    local ok2, id2 = pcall(function()
+        return getsynasset(path)
+    end)
+    if ok2 and type(id2) == "string" and #id2 > 0 then
+        return id2
+    end
     return nil
+end
+
+local function ensureFolder(path)
+    if isfolder and not isfolder(path) and makefolder then
+        pcall(makefolder, path)
+    end
 end
 
 local function registerIcon(name, id)
@@ -341,11 +354,15 @@ local function registerIcon(name, id)
 end
 
 local function localIconId(name)
+    if not (isfile and isfile) then
+        return nil
+    end
     for _, ext in ipairs({ "png", "svg" }) do
         local path = assetRoot .. "/Icons/" .. name .. "." .. ext
-        if isfile and isfile(path) then
+        if isfile(path) then
             local id = assetId(path)
             if id then
+                library.icons[name] = id
                 return id
             end
         end
@@ -402,6 +419,12 @@ end
 local function httpRequest(url)
     local handler = requestFunction()
     if not handler then
+        local okGet, body = pcall(function()
+            return game:HttpGet(url)
+        end)
+        if okGet and type(body) == "string" and #body > 0 then
+            return { StatusCode = 200, Body = body }
+        end
         return nil
     end
     local ok, response = pcall(handler, { Url = url, Method = "GET" })
@@ -432,21 +455,15 @@ local function manifestNames()
     if #iconList > 0 then
         return iconList
     end
-    if readFile and isfile and isfile(assetRoot .. "/icons.json") then
-        local content = readFile(assetRoot .. "/icons.json")
-        if content and decodeManifest(content) then
-            return iconList
-        end
+    local content = readFile(assetRoot .. "/icons.json")
+    if content and decodeManifest(content) then
+        return iconList
     end
     local response = httpRequest(library.assetBase .. "/icons.json")
     if response and response.StatusCode == 200 and response.Body then
         if decodeManifest(response.Body) and writefile then
-            pcall(function()
-                if isfolder and not isfolder(assetRoot) then
-                    makefolder(assetRoot)
-                end
-                writefile(assetRoot .. "/icons.json", response.Body)
-            end)
+            ensureFolder(assetRoot)
+            pcall(writefile, assetRoot .. "/icons.json", response.Body)
         end
     end
     return iconList
@@ -463,9 +480,6 @@ local function loadIconFile(name)
 end
 
 local function download(fileName, folder)
-    if not requestFunction() then
-        return nil
-    end
     if not writefile then
         return nil
     end
@@ -475,17 +489,22 @@ local function download(fileName, folder)
     end
     local targetFolder = assetRoot .. "/" .. folder
     local targetPath = targetFolder .. "/" .. fileName .. ".png"
-    local ok = pcall(function()
-        if isfolder and not isfolder(targetFolder) then
-            makefolder(assetRoot)
-            makefolder(targetFolder)
-        end
-        writefile(targetPath, response.Body)
-    end)
-    if not ok then
+    ensureFolder(assetRoot)
+    ensureFolder(targetFolder)
+    if not pcall(writefile, targetPath, response.Body) then
         return nil
     end
     return assetId(targetPath)
+end
+
+local function canFetch()
+    if requestFunction() then
+        return true
+    end
+    local okGet, body = pcall(function()
+        return game:HttpGet(library.assetBase .. "/icons.json")
+    end)
+    return okGet and type(body) == "string" and #body > 0
 end
 
 function library:loadAssets(base)
@@ -509,15 +528,18 @@ function library:loadAssets(base)
     end
     for _, ext in ipairs({ "png", "svg" }) do
         local path = assetRoot .. "/Logo/logo." .. ext
-        if isfile and isfile(path) then
-            library.assets.logo = assetId(path) or ""
-            break
+        if not isfile or isfile(path) then
+            local id = assetId(path)
+            if id then
+                library.assets.logo = id
+                break
+            end
         end
     end
     registerIcon("__fallback", library.icons.circle or library.icons["circle-dot"])
     log("INFO", string.format("assets: %d cached, %d to download (took %.0f ms)", loaded, pending, (os.clock() - started) * 1000))
     if pending > 0 then
-        if not requestFunction() then
+        if not canFetch() then
             log("WARN", "assets: no request/http_request available and no local files - icons disabled")
         elseif not writefile then
             log("WARN", "assets: writefile is not available - icons cannot be downloaded")
@@ -531,7 +553,7 @@ function library:loadAssets(base)
                         if id then
                             library.icons[name] = id
                             written = written + 1
-                            if written % 20 == 0 then
+                            if written % 8 == 0 then
                                 refreshAll()
                             end
                         else
@@ -915,6 +937,7 @@ local function makeDraggable(handle, target, getScale)
     end)
 end
 
+
 local window = {}
 window.__index = window
 library.windowClass = window
@@ -1157,6 +1180,7 @@ function library:window(options)
         ZIndex = 4,
     }, "Medium")
     bind(sideTitle, "TextColor3", "sideText")
+    self.sideTitle = sideTitle
 
     local tabHolder = create("Frame", {
         Name = "Tabs",
@@ -1233,6 +1257,8 @@ function library:window(options)
     end
     makeDraggable(crumbs, root, dragScale)
     makeDraggable(sideTitle, root, dragScale)
+    makeDraggable(rail, root, dragScale)
+    makeDraggable(railLine, root, dragScale)
 
     local headerBook = makeIcon(content, "book-open", 15, palette.headerIcon)
     headerBook.Name = "HeaderBook"
@@ -1299,6 +1325,22 @@ function library:window(options)
         ClipsDescendants = true,
     }, content)
     self.pagesHolder = pagesHolder
+
+    local subTabHolder = create("Frame", {
+        Name = "SubTabs",
+        BackgroundTransparency = 1,
+        BorderSizePixel = 0,
+        Size = UDim2.new(1, 0, 0, 30),
+        Visible = false,
+        ZIndex = 5,
+    }, pagesHolder)
+    create("UIListLayout", {
+        FillDirection = Enum.FillDirection.Horizontal,
+        VerticalAlignment = Enum.VerticalAlignment.Center,
+        SortOrder = Enum.SortOrder.LayoutOrder,
+        Padding = UDim.new(0, 6),
+    }, subTabHolder)
+    self.subTabHolder = subTabHolder
 
     railButtons[1].button.MouseButton1Click:Connect(function()
         self:openInfo()
@@ -1414,6 +1456,92 @@ function window:setTitle(title)
     self.title = title
 end
 
+function window:layoutTabs()
+    for index, tab in ipairs(self.tabs) do
+        local handle = tab.handle
+        handle.button.Position = UDim2.new(0, 11.5, 0, 2 + (index - 1) * 33)
+    end
+end
+
+function window:syncSubTabs(show)
+    local tab = self.activeTab
+    local hasSubs = show ~= false and self.openPageKey == nil and tab ~= nil and #tab.subTabs > 0
+    self.subTabHolder.Visible = hasSubs
+    local page = self:activePage()
+    for _, item in ipairs(self.tabs) do
+        if item ~= tab then
+            item.page.Visible = false
+            for _, sub in ipairs(item.subTabs) do
+                sub.page.Visible = false
+            end
+        end
+    end
+    if not tab then
+        return
+    end
+    if hasSubs then
+        local sub = page
+        tab.page.Visible = false
+        for _, item in ipairs(tab.subTabs) do
+            item.page.Visible = item == sub
+            local handle = item.handle
+            tween(handle.bg, { BackgroundTransparency = item == sub and 0 or 1 }, 0.12)
+            tween(handle.bar, { BackgroundTransparency = item == sub and 0 or 1 }, 0.12)
+            handle.label.TextColor3 = item == sub and palette.accent or palette.sideText
+        end
+        sub.page.Position = UDim2.new(0, 0, 0, 34)
+        sub.page.Size = UDim2.new(1, 0, 1, -34)
+        library.layoutTab(sub)
+    else
+        tab.page.Position = UDim2.new(0, 0, 0, 0)
+        tab.page.Size = UDim2.new(1, 0, 1, 0)
+        tab.page.Visible = true
+        for _, item in ipairs(tab.subTabs) do
+            item.page.Visible = false
+        end
+        library.layoutTab(tab)
+    end
+end
+
+function window:activePage()
+    local tab = self.activeTab
+    if not tab then
+        return nil
+    end
+    if #tab.subTabs > 0 then
+        return tab.activeSub or tab.subTabs[1]
+    end
+    return tab
+end
+
+function window:applySearch()
+    local query = self.searchQuery or ""
+    for _, tab in ipairs(self.tabs) do
+        local pages = tab.subTabs
+        if #pages == 0 then
+            pages = { tab }
+        end
+        for _, page in ipairs(pages) do
+            for _, card in ipairs(page.cards) do
+                local anyVisible = false
+                for _, row in ipairs(card.rows) do
+                    local match = true
+                    if query ~= "" then
+                        local haystack = string.lower(row.name .. " " .. (card.name or ""))
+                        match = string.find(haystack, query, 1, true) ~= nil
+                    end
+                    row.searchVisible = match
+                    if match then
+                        anyVisible = true
+                    end
+                end
+                card.visible = query == "" or anyVisible
+            end
+            library.layoutTab(page)
+        end
+    end
+end
+
 function window:show()
     if self.visible then
         return
@@ -1423,13 +1551,13 @@ function window:show()
     local scale = math.clamp(library.settings.scale / 100, 0.5, 2)
     self.scaleObject.Scale = scale * 0.94
     blurManager:update()
-    if self.activeTab then
-        library.layoutTab(self.activeTab)
+    if not self.openPageKey then
+        self:syncSubTabs()
     end
-    local animation = tween(self.scaleObject, { Scale = scale }, 0.16, Enum.EasingStyle.Back)
+    tween(self.scaleObject, { Scale = scale }, 0.16, Enum.EasingStyle.Back)
     local function settle()
-        if self.visible and self.activeTab then
-            library.layoutTab(self.activeTab)
+        if self.visible and not self.openPageKey then
+            self:syncSubTabs()
         end
     end
     task.defer(settle)
@@ -1464,8 +1592,8 @@ end
 
 function window:applyScale()
     self.scaleObject.Scale = math.clamp(library.settings.scale / 100, 0.5, 2)
-    if self.visible and self.activeTab then
-        library.layoutTab(self.activeTab)
+    if self.visible and not self.openPageKey then
+        self:syncSubTabs()
     end
 end
 
@@ -1506,34 +1634,15 @@ function window:closePopups()
     end
 end
 
-function window:applySearch()
-    local query = self.searchQuery or ""
-    for _, tab in ipairs(self.tabs) do
-        for _, card in ipairs(tab.cards) do
-            local anyVisible = false
-            for _, row in ipairs(card.rows) do
-                local match = true
-                if query ~= "" then
-                    local haystack = string.lower(row.name .. " " .. (card.name or ""))
-                    match = string.find(haystack, query, 1, true) ~= nil
-                end
-                row.searchVisible = match
-                if match then
-                    anyVisible = true
-                end
-            end
-            card.visible = query == "" or anyVisible
-        end
-        library.layoutTab(tab)
-    end
-end
+local subTabCounter = 0
 
 function window:tab(options)
     options = options or {}
-    local tab = { window = self, name = options.name or "Tab", icon = options.icon, active = false, cards = {} }
+    local tab = { window = self, name = options.name or "Tab", icon = options.icon, active = false, cards = {}, subTabs = {}, activeSub = nil }
     tab.twoColumns = options.columns ~= 1
-    tab.columnWidth = options.columnWidth
     self.tabs[#self.tabs + 1] = tab
+    subTabCounter = subTabCounter + 1
+    tab.index = subTabCounter
 
     local item = makeButton(self.tabHolder, {
         Name = "Tab_" .. tostring(tab.name),
@@ -1579,7 +1688,7 @@ function window:tab(options)
     tab.handle = { button = item, bg = itemBg, bar = itemBar, icon = itemIcon, label = itemLabel }
 
     local page = create("ScrollingFrame", {
-        Name = "Page",
+        Name = "Page_" .. tostring(tab.name),
         BackgroundTransparency = 1,
         BorderSizePixel = 0,
         Size = UDim2.new(1, 0, 1, 0),
@@ -1593,6 +1702,163 @@ function window:tab(options)
         ClipsDescendants = true,
     }, self.pagesHolder)
     tab.page = page
+
+    function tab:subtab(subOptions)
+        subOptions = subOptions or {}
+        local sub = { window = self.window, tab = self, name = subOptions.name or self.name, icon = subOptions.icon or self.icon, active = false, cards = {} }
+        sub.twoColumns = (subOptions.columns or (tab.twoColumns and 2 or 1)) ~= 1
+
+        local chip = makeButton(self.window.subTabHolder, {
+            Name = "SubTab_" .. tostring(sub.name),
+            BackgroundColor3 = palette.select,
+            BackgroundTransparency = 1,
+            BorderSizePixel = 0,
+            Size = UDim2.new(0, 96, 0, 26),
+            LayoutOrder = #self.subTabs + 1,
+            ZIndex = 5,
+        })
+        corner(chip, 4)
+        bind(chip, "BackgroundColor3", "select")
+        local width = 84
+        pcall(function()
+            width = textService:GetTextSize(sub.name, 14, Enum.Font.GothamMedium, Vector2.new(1000, 100)).X
+        end)
+        chip.Size = UDim2.new(0, math.floor(width) + 40, 0, 26)
+        local chipIcon = makeIcon(chip, sub.icon or "circle", 14, palette.sideText)
+        chipIcon.AnchorPoint = Vector2.new(0, 0.5)
+        chipIcon.Position = UDim2.new(0, 10, 0.5, 0)
+        chipIcon.ZIndex = 6
+        local chipLabel = makeLabel(chip, {
+            Name = "Label",
+            Position = UDim2.new(0, 29, 0, 0),
+            Size = UDim2.new(1, -35, 1, 0),
+            Text = sub.name,
+            TextSize = 14,
+            TextColor3 = palette.sideText,
+            TextXAlignment = Enum.TextXAlignment.Left,
+            TextTruncate = Enum.TextTruncate.AtEnd,
+            ZIndex = 6,
+        }, "Regular")
+        local chipBar = create("Frame", {
+            Name = "Bar",
+            BackgroundColor3 = palette.accent,
+            BackgroundTransparency = 1,
+            BorderSizePixel = 0,
+            AnchorPoint = Vector2.new(0.5, 1),
+            Position = UDim2.new(0.5, 0, 1, 0),
+            Size = UDim2.new(1, -12, 0, 2),
+            ZIndex = 6,
+        }, chip)
+        corner(chipBar, 1)
+        bind(chipBar, "BackgroundColor3", "accent")
+        sub.handle = { button = chip, bg = chip, icon = chipIcon, label = chipLabel, bar = chipBar }
+
+        local subPage = create("ScrollingFrame", {
+            Name = "SubPage_" .. tostring(sub.name),
+            BackgroundTransparency = 1,
+            BorderSizePixel = 0,
+            Position = UDim2.new(0, 0, 0, 34),
+            Size = UDim2.new(1, 0, 1, -34),
+            CanvasSize = UDim2.new(0, 0, 0, 0),
+            ScrollBarThickness = 2,
+            ScrollBarImageColor3 = palette.accent,
+            ScrollBarImageTransparency = 0.45,
+            ScrollingDirection = Enum.ScrollingDirection.Y,
+            Visible = false,
+            ZIndex = 3,
+            ClipsDescendants = true,
+        }, self.window.pagesHolder)
+        sub.page = subPage
+
+        function sub:setActive(active)
+            active = active == true
+            if self.active == active then
+                return
+            end
+            self.active = active
+            if active then
+                for _, other in ipairs(self.tab.subTabs) do
+                    if other ~= self then
+                        other:setActive(false)
+                    end
+                end
+                self.tab.activeSub = self
+            end
+            local handle = self.handle
+            self.page.Visible = active and self.tab.window.openPageKey == nil and self.tab.active
+            tween(handle.bg, { BackgroundTransparency = active and 0 or 1 }, 0.12)
+            tween(handle.bar, { BackgroundTransparency = active and 0 or 1 }, 0.12)
+            handle.label.TextColor3 = active and palette.accent or palette.sideText
+            handle.icon.ImageColor3 = handle.label.TextColor3
+            if active then
+                self.tab.window.crumbPage.Text = self.name
+                self.tab.window.crumbPage.TextColor3 = palette.accent
+                if self.tab.active and self.tab.window.openPageKey == nil then
+                    library.layoutTab(self)
+                end
+                library:log("Tab selected: " .. self.name)
+            end
+        end
+
+        function sub:section(sectionOptions)
+            return library.createSection(self, sectionOptions)
+        end
+
+        chip.MouseEnter:Connect(function()
+            if not sub.active then
+                chipLabel.TextColor3 = palette.textBright
+                tween(chip, { BackgroundTransparency = 0.55 }, 0.1)
+            end
+        end)
+        chip.MouseLeave:Connect(function()
+            if not sub.active then
+                chipLabel.TextColor3 = palette.sideText
+                tween(chip, { BackgroundTransparency = 1 }, 0.1)
+            end
+        end)
+        chip.MouseButton1Click:Connect(function()
+            if self.window.activeTab ~= self then
+                self.window:selectTab(self)
+                return
+            end
+            sub:setActive(true)
+            self.window:syncSubTabs()
+        end)
+        chip.MouseButton2Click:Connect(function()
+            local path = self.window.id .. "." .. flagName(sub.name):lower()
+            pcall(function()
+                if setclipboard then
+                    setclipboard(path)
+                end
+            end)
+            library:notify("Copied: " .. path, { icon = "copy" })
+        end)
+        onRefresh(function()
+            local handle = sub.handle
+            handle.label.TextColor3 = sub.active and palette.accent or palette.sideText
+            handle.icon.ImageColor3 = handle.label.TextColor3
+        end)
+
+        self.subTabs[#self.subTabs + 1] = sub
+        if #self.subTabs == 1 then
+            sub.active = true
+            self.activeSub = sub
+            local handle = sub.handle
+            handle.bg.BackgroundTransparency = 0
+            handle.bar.BackgroundTransparency = 0
+            handle.label.TextColor3 = palette.accent
+            handle.icon.ImageColor3 = palette.accent
+        end
+        return sub
+    end
+
+    function tab:section(sectionOptions)
+        local sub = self.activeSub or self.subTabs[1]
+        if sub then
+            return library.createSection(sub, sectionOptions)
+        end
+        return library.createSection(self, sectionOptions)
+    end
 
     function tab:setActive(active)
         active = active == true
@@ -1608,21 +1874,19 @@ function window:tab(options)
             end
             self.window.activeTab = self
         end
-        self.page.Visible = active
         local handle = self.handle
         tween(handle.bg, { BackgroundTransparency = active and 0 or 1 }, 0.12)
         tween(handle.bar, { Size = UDim2.new(0, 2, 0, active and 12 or 0) }, 0.16)
         handle.label.TextColor3 = active and palette.accent or palette.sideText
         handle.icon.ImageColor3 = handle.label.TextColor3
         if active then
+            if self.window.sideTitle then
+                self.window.sideTitle.Text = self.name
+            end
+            self.window.crumbPage.Text = self.name
+            self.window.crumbPage.TextColor3 = palette.accent
             self.window:syncRail()
-            library.layoutTab(self)
-            library:log("Tab selected: " .. self.name)
         end
-    end
-
-    function tab:section(sectionOptions)
-        return library.createSection(self, sectionOptions)
     end
 
     item.MouseEnter:Connect(function()
@@ -1662,18 +1926,25 @@ function window:tab(options)
 end
 
 function window:selectTab(tab)
+    if self.openPageKey then
+        self:closePage()
+    end
     for _, item in ipairs(self.tabs) do
         item:setActive(item == tab)
     end
-    self.crumbPage.Text = tab.name
-    self.crumbPage.TextColor3 = palette.accent
     self:applySearch()
+    self:syncSubTabs()
 end
 
 function window:getTab(name)
     for _, tab in ipairs(self.tabs) do
         if tab.name == name then
             return tab
+        end
+        for _, sub in ipairs(tab.subTabs) do
+            if sub.name == name then
+                return sub
+            end
         end
     end
     return nil
@@ -1899,7 +2170,7 @@ function control:attachDescription()
 end
 
 function control:attachContext(defaultValue)
-    self.row.MouseButton2Click:Connect(function()
+    local function handler()
         library:listPopup({
             window = self.window,
             anchor = self.row,
@@ -1924,6 +2195,27 @@ function control:attachContext(defaultValue)
                 end
             end,
         })
+    end
+    local function bind(surface)
+        if not surface then
+            return
+        end
+        pcall(function()
+            surface.MouseButton2Click:Connect(handler)
+        end)
+    end
+    bind(self.row)
+    for _, child in ipairs(self.row:GetChildren()) do
+        if child:IsA("GuiButton") then
+            bind(child)
+        end
+    end
+    pcall(function()
+        self.row.InputBegan:Connect(function(input)
+            if input.UserInputType == Enum.UserInputType.MouseButton2 then
+                handler()
+            end
+        end)
     end)
 end
 
@@ -2458,6 +2750,7 @@ function section:slider(options)
     return self
 end
 
+
 local mouseButtonNames = {
     [Enum.UserInputType.MouseButton1] = "Mouse1",
     [Enum.UserInputType.MouseButton2] = "Mouse2",
@@ -2919,6 +3212,7 @@ end
 function section:input(options)
     return section.textbox(self, options)
 end
+
 
 local function hexColor(color)
     return string.format("#%02X%02X%02X", roundNumber(color.R * 255), roundNumber(color.G * 255), roundNumber(color.B * 255))
@@ -3831,6 +4125,12 @@ function window:openPage(key)
     self.openPageKey = key
     for _, tab in ipairs(self.tabs) do
         tab.page.Visible = false
+        for _, sub in ipairs(tab.subTabs) do
+            sub.page.Visible = false
+        end
+    end
+    if self.subTabHolder then
+        self.subTabHolder.Visible = false
     end
     local page = self.pages[key]
     if not page.built then
@@ -3850,10 +4150,7 @@ function window:closePage()
         page.frame.Visible = false
     end
     self.openPageKey = nil
-    if self.activeTab then
-        self.activeTab.page.Visible = true
-        library.layoutTab(self.activeTab)
-    end
+    self:syncSubTabs()
     self:syncRail()
 end
 
@@ -3863,9 +4160,13 @@ function window:syncRail()
     if not records then
         return
     end
-    local activeKey = current and (current .. "_rail") or (self.activeTab and self.activeTab.railKey)
     for _, record in ipairs(records) do
-        local active = record.key == activeKey
+        local active
+        if record.tab then
+            active = current == nil and self.activeTab == record.tab and record.tab.active
+        else
+            active = current ~= nil and record.key == (current .. "_rail")
+        end
         record.active = active
         record.bg.BackgroundTransparency = active and 0 or 1
         record.icon.ImageColor3 = active and palette.accent or palette.icon
